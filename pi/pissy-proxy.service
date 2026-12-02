@@ -1,0 +1,17 @@
+[Unit]
+Description=PissyGPT proxy (framför Ollama)
+After=network-online.target ollama.service
+Wants=network-online.target
+
+[Service]
+User=i-tech
+EnvironmentFile=/etc/pissy-proxy.env
+ExecStart=/usr/bin/python3 /home/i-tech/pissygpt/pi/proxy.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectHome=read-only
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
