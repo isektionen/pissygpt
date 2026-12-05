@@ -47,6 +47,9 @@
     background: var(--accent); color: #fff; cursor: pointer;
   }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
+  #stop { background: transparent; color: var(--text); border: 1px solid var(--muted); }
+  #stop[hidden] { display: none; }
+  .cut::after { content: " — avbrutet"; color: var(--muted); font-style: italic; font-size: 0.85em; }
 </style>
 </head>
 <body>
@@ -57,6 +60,7 @@
 <main id="log" aria-live="polite"></main>
 <form id="form">
   <input id="input" type="text" maxlength="500" placeholder="Fråga Pissy något..." autocomplete="off" autofocus>
+  <button id="stop" type="button" title="Avbryt svaret (Esc)" hidden>Stopp</button>
   <button id="send" type="submit">Skicka</button>
 </form>
 
@@ -64,8 +68,9 @@
 const log = document.getElementById('log');
 const form = document.getElementById('form');
 const input = document.getElementById('input');
-const sendBtn = document.getElementById('send');
+const stopBtn = document.getElementById('stop');
 const history = [];
+let current = null;   // svaret som strömmar just nu, om något
 
 function add(cls, text) {
   const el = document.createElement('div');
@@ -76,26 +81,50 @@ function add(cls, text) {
   return el;
 }
 
-form.addEventListener('submit', async (e) => {
+// Lägger in (del)svaret i historiken direkt efter frågan det hör till, en gång.
+function commit(job) {
+  if (job.committed || !job.answer) return;
+  job.committed = true;
+  history.splice(history.indexOf(job.userMsg) + 1, 0, { role: 'assistant', content: job.answer });
+}
+
+// Avbryter ett pågående svar. Synkront, så att delsvaret hamnar i historiken
+// innan ett nytt meddelande skickas.
+function cancel(job) {
+  if (!job || job.ctrl.signal.aborted) return;
+  job.ctrl.abort();
+  commit(job);
+}
+
+stopBtn.addEventListener('click', () => { cancel(current); input.focus(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') cancel(current); });
+
+form.addEventListener('submit', (e) => {
   e.preventDefault();
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
-  sendBtn.disabled = true;
-  input.disabled = true;
+  cancel(current);   // ett nytt meddelande avbryter det gamla svaret
+  send(text);
+});
 
+async function send(text) {
   add('user', text);
-  history.push({ role: 'user', content: text });
+  const userMsg = { role: 'user', content: text };
+  history.push(userMsg);
+  const job = { ctrl: new AbortController(), userMsg, answer: '', committed: false };
+  current = job;
+  stopBtn.hidden = false;
+
   const statusEl = add('status', 'Skickar...');
   let botEl = null;
-  let answer = '';
-  let failed = false;
 
   try {
     const res = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ messages: history.slice(-6) }),
+      signal: job.ctrl.signal,
     });
     if (!res.ok) {
       const j = await res.json().catch(() => ({}));
@@ -124,28 +153,34 @@ form.addEventListener('submit', async (e) => {
           statusEl.textContent = 'Pissy tänker...';
         } else if (ev.token) {
           if (!botEl) { statusEl.remove(); botEl = add('bot', ''); }
-          answer += ev.token;
-          botEl.textContent = answer;
+          job.answer += ev.token;
+          botEl.textContent = job.answer;
           log.scrollTop = log.scrollHeight;
         } else if (ev.error) {
           throw new Error(ev.error);
         }
       }
     }
-    if (answer) history.push({ role: 'assistant', content: answer });
-    else throw new Error('Pissy sa ingenting. Försök igen.');
+    if (!job.answer) throw new Error('Pissy sa ingenting. Försök igen.');
+    commit(job);
   } catch (err) {
-    failed = true;
-    statusEl.remove();
-    add('error', err.message);
+    if (job.ctrl.signal.aborted) {
+      // Avbrutet av användaren: behåll frågan och ev. delsvar i historiken
+      if (botEl) botEl.classList.add('cut');
+      else add('status', 'Avbrutet.');
+    } else {
+      add('error', err.message);
+      if (job.answer) commit(job);
+      else history.splice(history.indexOf(userMsg), 1);   // så historiken stämmer
+    }
   } finally {
-    if (failed && !answer) history.pop();   // ta bort frågan så historiken stämmer
     if (statusEl.isConnected) statusEl.remove();
-    sendBtn.disabled = false;
-    input.disabled = false;
-    input.focus();
+    if (current === job) {
+      current = null;
+      stopBtn.hidden = true;
+    }
   }
-});
+}
 </script>
 </body>
 </html>

@@ -31,6 +31,8 @@ export default async function handler(req) {
   // Efter det får svaret strömma fritt.
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 15000);
+  // Om besökaren avbryter: avbryt även anropet till Pi:n så att den slutar generera.
+  if (req.signal) req.signal.addEventListener('abort', () => ctrl.abort());
   let upstream;
   try {
     upstream = await fetch(piUrl + '/chat', {

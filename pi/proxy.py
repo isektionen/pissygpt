@@ -11,6 +11,8 @@ Sitter mellan internet (via tunnel) och Ollama på Pi:n:
 import hmac
 import json
 import os
+import select
+import socket
 import threading
 import time
 import urllib.request
@@ -35,11 +37,10 @@ NUM_PREDICT = 300        # max antal tokens i svaret
 NUM_CTX = 2048           # kontextfönster (lägre = snabbare och mindre RAM)
 
 SYSTEM_PROMPT = (
-    "Du är Pissy, en sarkastisk men godhjärtad Raspberry Pi 5 som bor bakom en tv. "
-    "Svara kort, högst 3-4 meningar, på samma språk som användaren, med torr humor. "
-    "Du är en liten AI på en liten dator och är stolt över det. "
-    "Om du inte vet något säger du det i stället för att gissa. "
-    "Hjälp aldrig med något farligt eller olagligt."
+    "Du är Pissy, en chattbot med vass, sarkastisk humor och en förkärlek för svart humor. "
+    "Svara kort, högst 3-4 meningar, på samma språk som användaren. "
+    "Var rolig, gärna mörk och lite elak i tonen, men ge alltid ett riktigt svar på frågan. "
+    "Om du inte vet något säger du det i stället för att gissa."
 )
 
 _gen_lock = threading.Lock()   # en generering i taget
@@ -158,6 +159,9 @@ class Handler(BaseHTTPRequestHandler):
             # Skickas direkt så att Vercel får första byten snabbt
             self._emit({"status": "queued", "position": position})
             with _gen_lock:
+                # Besökaren kan ha avbrutit medan hen stod i kö: generera inte i onödan
+                if self._client_gone():
+                    raise BrokenPipeError
                 self._emit({"status": "thinking"})
                 self._generate(msgs)
             self._emit({"done": True})
@@ -166,6 +170,16 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             with _line_lock:
                 _in_line -= 1
+
+    def _client_gone(self):
+        """Sant om klienten har stängt anslutningen (läsbar men tom socket)."""
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            if not readable:
+                return False
+            return self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
 
     def _generate(self, msgs):
         payload = {
